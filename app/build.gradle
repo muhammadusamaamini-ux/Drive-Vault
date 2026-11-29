@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.usama.drivevault'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.usama.drivevault'
+        minSdk 24
+        targetSdk 34
+        // GitHub passes its build number here, so "Check for updates" can compare versions.
+        def buildNumber = (project.findProperty('buildNumber') ?: '1').toString().toInteger()
+        versionCode buildNumber
+        versionName "build " + buildNumber
+    }
+
+    // Fixed signing key: every new build installs over the old one, and Google sign-in
+    // recognises the app by this key's SHA-1 fingerprint.
+    signingConfigs {
+        debug {
+            storeFile file('drivevault.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // Google sign-in / Drive permission (the only library the app uses).
+    implementation 'com.google.android.gms:play-services-auth:21.5.1'
+}
