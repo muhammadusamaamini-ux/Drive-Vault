@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -17,6 +18,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,6 +31,8 @@ import java.util.List;
  */
 public class DriveFolderActivity extends Activity {
 
+    private static final int REQ_AUTH = 21;
+    private boolean askedPermission;
     private static final String SHARED = "\u0000shared", SEARCH = "\u0000search";
 
     private final ArrayList<String> ids = new ArrayList<>();
@@ -76,14 +83,14 @@ public class DriveFolderActivity extends Activity {
         LinearLayout top = Ui.card(this);
         pathText = Ui.text(this, "", 15, Ui.TEXT, true);
         top.addView(pathText);
-        useHere = Ui.button(this, "Select this folder", true);
+        useHere = Ui.button(this, "Use this folder", false);
         useHere.setOnClickListener(v -> select(current(), TextUtils.join("/", names)));
         create = Ui.button(this, "New folder here", false);
         create.setOnClickListener(v -> newFolder());
         top.addView(Ui.row(this, useHere, create));
         col.addView(top);
 
-        TextView hint = Ui.text(this, "Tap a folder's name to see what's inside it. Tap Select to use it.",
+        TextView hint = Ui.text(this, "Your Drive folders are below. Tap a folder's name to open it, or Select to use it.",
                 12, Ui.SUB, false);
         hint.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 8));
         col.addView(hint);
@@ -147,28 +154,92 @@ public class DriveFolderActivity extends Activity {
                 else if (SHARED.equals(folder)) kids = d.sharedFolders();
                 else kids = d.children(folder, true);
             } catch (Auth.NeedSignIn e) {
-                err = "Please go back and sign in to Google again.";
+                err = NEED_PERMISSION;
             } catch (Exception e) {
                 err = "Couldn't load folders: " + e.getMessage();
             }
             final List<Drive.Item> k = kids;
             final String er = err;
             runOnUiThread(() -> {
-                if (seq == loadSeq) show(folder, k, er);
+                if (seq != loadSeq) return;
+                if (NEED_PERMISSION.equals(er) && !askedPermission) {
+                    askedPermission = true;
+                    askPermission();
+                    return;
+                }
+                show(folder, k, er);
             });
         }).start();
+    }
+
+    private static final String NEED_PERMISSION = "DriveVault doesn't have permission to see your Drive yet.";
+
+    /** Shows Google's "Allow DriveVault to see your Drive" screen, then loads the folders. */
+    private void askPermission() {
+        list.removeAllViews();
+        list.addView(Ui.text(this, "Asking Google for permission…", 14, Ui.SUB, false));
+        Identity.getAuthorizationClient(this).authorize(Auth.request(this))
+                .addOnSuccessListener(r -> {
+                    if (r.hasResolution()) {
+                        try {
+                            startIntentSenderForResult(r.getPendingIntent().getIntentSender(), REQ_AUTH,
+                                    null, 0, 0, 0);
+                        } catch (IntentSender.SendIntentException e) {
+                            permissionFailed(e.getMessage());
+                        }
+                    } else if (r.getAccessToken() != null) {
+                        Auth.remember(r.getAccessToken());
+                        load();
+                    } else {
+                        permissionFailed("Google gave no permission");
+                    }
+                })
+                .addOnFailureListener(e -> permissionFailed(e.getMessage()));
+    }
+
+    private void permissionFailed(String why) {
+        Db.get(this).log("Drive permission failed: " + why);
+        String msg = "Google didn't give DriveVault permission" + (why == null ? "." : ":\n" + why);
+        if (why != null && (why.contains("10:") || why.contains("DEVELOPER_ERROR"))) {
+            msg += "\n\nThe Google Cloud setup isn't finished: check the Android client uses package "
+                    + "com.usama.drivevault and the SHA-1 from the setup guide.";
+        } else if (why != null && (why.contains("access_denied") || why.contains("403"))) {
+            msg += "\n\nAdd " + Prefs.account(this) + " as a Test user on the Google Cloud consent screen "
+                    + "(or tap Publish app there).";
+        }
+        list.removeAllViews();
+        TextView t = Ui.text(this, msg, 14, Ui.RED, false);
+        t.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), 0, 0);
+        list.addView(t);
+        Button retry = Ui.button(this, "Try again", true);
+        retry.setOnClickListener(v -> askPermission());
+        list.addView(Ui.row(this, retry));
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_AUTH) return;
+        if (res != RESULT_OK) {
+            permissionFailed("You didn't allow access (or Google closed the screen).");
+            return;
+        }
+        try {
+            AuthorizationResult r = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data);
+            if (r.getAccessToken() == null) {
+                permissionFailed("Google gave no permission");
+                return;
+            }
+            Auth.remember(r.getAccessToken());
+            load();
+        } catch (ApiException e) {
+            permissionFailed(e.getStatusCode() + ": " + e.getMessage());
+        }
     }
 
     private void show(String folder, List<Drive.Item> kids, String err) {
         list.removeAllViews();
         if (ids.size() > 1) list.addView(simpleRow("⬆️  Back", this::onBackPressed));
-        if ("root".equals(folder) && ids.size() == 1) {
-            list.addView(simpleRow("👥  Shared with me", () -> {
-                ids.add(SHARED);
-                names.add("Shared with me");
-                load();
-            }));
-        }
         if (err != null) {
             TextView t = Ui.text(this, err, 14, Ui.RED, false);
             t.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), 0, 0);
@@ -184,6 +255,13 @@ public class DriveFolderActivity extends Activity {
             list.addView(t);
         }
         for (Drive.Item it : kids) list.addView(folderRow(it));
+        if ("root".equals(folder) && ids.size() == 1) {
+            list.addView(simpleRow("👥  Shared with me", () -> {
+                ids.add(SHARED);
+                names.add("Shared with me");
+                load();
+            }));
+        }
     }
 
     /** "📁 Name ›" (tap to open) with a Select button on the right. */
