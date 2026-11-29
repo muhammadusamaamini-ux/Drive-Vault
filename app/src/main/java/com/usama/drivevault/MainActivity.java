@@ -378,7 +378,7 @@ public class MainActivity extends Activity {
             authorize();
         } else if (req == REQ_AUTH) {
             if (res != RESULT_OK) {
-                signInFailed("Permission wasn't given.");
+                signInFailed(Auth.cancelReason(this, data));
                 return;
             }
             try {

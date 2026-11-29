@@ -76,6 +76,31 @@ final class Auth {
         }
     }
 
+    /** Google's own reason when its permission screen closes without a yes. */
+    static String cancelReason(Context c, android.content.Intent data) {
+        String why = "Google closed the permission screen without asking (no reason given).";
+        if (data != null) {
+            try {
+                Identity.getAuthorizationClient(c).getAuthorizationResultFromIntent(data);
+            } catch (com.google.android.gms.common.api.ApiException e) {
+                why = "Google error " + e.getStatusCode() + ": " + e.getMessage();
+            } catch (Exception e) {
+                why = e.toString();
+            }
+            android.os.Bundle ex = data.getExtras();
+            if (ex != null) {
+                StringBuilder sb = new StringBuilder();
+                for (String k : ex.keySet()) {
+                    Object v = ex.get(k);
+                    if (v instanceof String || v instanceof Number) sb.append("\n").append(k).append("=").append(v);
+                }
+                if (sb.length() > 0) why += sb;
+            }
+        }
+        Db.get(c).log("Permission screen closed: " + why);
+        return why;
+    }
+
     static synchronized void signOut(Context c) {
         invalidate(c);
         Prefs.setAccount(c, null);

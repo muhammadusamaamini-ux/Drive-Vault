@@ -221,7 +221,7 @@ public class DriveFolderActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req != REQ_AUTH) return;
         if (res != RESULT_OK) {
-            permissionFailed("You didn't allow access (or Google closed the screen).");
+            permissionFailed(Auth.cancelReason(this, data));
             return;
         }
         try {
