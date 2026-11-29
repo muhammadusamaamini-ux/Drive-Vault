@@ -2,9 +2,16 @@ package com.usama.drivevault;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -13,33 +20,73 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Browse your Google Drive and pick (or create) the destination folder. */
+/**
+ * Pick the Drive folder: browse My Drive (or "Shared with me"), or search by name. Every folder has
+ * its own Select button; tapping its name opens it to see the folders inside.
+ */
 public class DriveFolderActivity extends Activity {
+
+    private static final String SHARED = "\u0000shared", SEARCH = "\u0000search";
 
     private final ArrayList<String> ids = new ArrayList<>();
     private final ArrayList<String> names = new ArrayList<>();
-    private LinearLayout col, list;
+    private String searchText = "";
+    private LinearLayout list;
     private TextView pathText;
+    private Button useHere, create;
+    private EditText search;
+    private int loadSeq;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         ids.add("root");
         names.add("My Drive");
-        col = Ui.screen(this, "Choose Drive folder", true);
+        LinearLayout col = Ui.screen(this, "Choose Drive folder", true);
 
+        // Search
+        LinearLayout sc = Ui.card(this);
+        LinearLayout sr = new LinearLayout(this);
+        sr.setGravity(Gravity.CENTER_VERTICAL);
+        search = new EditText(this);
+        search.setHint("Search your folders by name");
+        search.setSingleLine(true);
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((v, action, ev) -> {
+            if (action == EditorInfo.IME_ACTION_SEARCH
+                    || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                doSearch();
+                return true;
+            }
+            return false;
+        });
+        Button go = Ui.button(this, "Search", true);
+        go.setOnClickListener(v -> doSearch());
+        sr.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-2, -2);
+        gp.leftMargin = Ui.dp(this, 8);
+        sr.addView(go, gp);
+        sc.addView(sr);
+        String acc = Prefs.account(this);
+        if (acc != null) sc.addView(Ui.text(this, "Drive of " + acc, 12, Ui.SUB, false));
+        col.addView(sc);
+
+        // Where we are
         LinearLayout top = Ui.card(this);
         pathText = Ui.text(this, "", 15, Ui.TEXT, true);
         top.addView(pathText);
-        Button choose = Ui.button(this, "Use this folder", true);
-        choose.setOnClickListener(v -> {
-            setResult(RESULT_OK, new Intent().putExtra("id", ids.get(ids.size() - 1)).putExtra("path", path()));
-            finish();
-        });
-        Button create = Ui.button(this, "New folder here", false);
+        useHere = Ui.button(this, "Select this folder", true);
+        useHere.setOnClickListener(v -> select(current(), TextUtils.join("/", names)));
+        create = Ui.button(this, "New folder here", false);
         create.setOnClickListener(v -> newFolder());
-        top.addView(Ui.row(this, choose, create));
+        top.addView(Ui.row(this, useHere, create));
         col.addView(top);
+
+        TextView hint = Ui.text(this, "Tap a folder's name to see what's inside it. Tap Select to use it.",
+                12, Ui.SUB, false);
+        hint.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 8));
+        col.addView(hint);
 
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -47,8 +94,12 @@ public class DriveFolderActivity extends Activity {
         load();
     }
 
-    private String path() {
-        return android.text.TextUtils.join("/", names);
+    private String current() {
+        return ids.get(ids.size() - 1);
+    }
+
+    private boolean isVirtual(String id) {
+        return SHARED.equals(id) || SEARCH.equals(id);
     }
 
     @Override
@@ -62,16 +113,39 @@ public class DriveFolderActivity extends Activity {
         }
     }
 
+    private void doSearch() {
+        String t = search.getText().toString().trim();
+        if (t.isEmpty()) return;
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
+        searchText = t;
+        ids.clear();
+        names.clear();
+        ids.add("root");
+        names.add("My Drive");
+        ids.add(SEARCH);
+        names.add("Search: \"" + t + "\"");
+        load();
+    }
+
     private void load() {
-        pathText.setText("☁️ " + path());
+        final String folder = current();
+        boolean virtual = isVirtual(folder);
+        pathText.setText((virtual ? "" : "📂 ") + TextUtils.join(" / ", names));
+        useHere.setVisibility(virtual ? View.GONE : View.VISIBLE);
+        create.setVisibility(virtual ? View.GONE : View.VISIBLE);
         list.removeAllViews();
         list.addView(Ui.text(this, "Loading…", 14, Ui.SUB, false));
-        final String folder = ids.get(ids.size() - 1);
+        final int seq = ++loadSeq;
+        final String q = searchText;
         new Thread(() -> {
             List<Drive.Item> kids = null;
             String err = null;
             try {
-                kids = new Drive(this).children(folder, true);
+                Drive d = new Drive(this);
+                if (SEARCH.equals(folder)) kids = d.searchFolders(q);
+                else if (SHARED.equals(folder)) kids = d.sharedFolders();
+                else kids = d.children(folder, true);
             } catch (Auth.NeedSignIn e) {
                 err = "Please go back and sign in to Google again.";
             } catch (Exception e) {
@@ -79,39 +153,96 @@ public class DriveFolderActivity extends Activity {
             }
             final List<Drive.Item> k = kids;
             final String er = err;
-            runOnUiThread(() -> show(folder, k, er));
+            runOnUiThread(() -> {
+                if (seq == loadSeq) show(folder, k, er);
+            });
         }).start();
     }
 
     private void show(String folder, List<Drive.Item> kids, String err) {
-        if (!folder.equals(ids.get(ids.size() - 1))) return;
         list.removeAllViews();
-        if (ids.size() > 1) list.addView(row("⬆️  Up one level", () -> onBackPressed()));
-        if (err != null) {
-            list.addView(Ui.text(this, err, 14, Ui.RED, false));
-            return;
-        }
-        if (kids.isEmpty()) {
-            TextView t = Ui.text(this, "No folders inside. Use this folder, or make a new one.", 14, Ui.SUB, false);
-            t.setPadding(Ui.dp(this, 6), Ui.dp(this, 12), 0, 0);
-            list.addView(t);
-        }
-        for (Drive.Item it : kids) {
-            list.addView(row("📁  " + it.name, () -> {
-                ids.add(it.id);
-                names.add(it.name);
+        if (ids.size() > 1) list.addView(simpleRow("⬆️  Back", this::onBackPressed));
+        if ("root".equals(folder) && ids.size() == 1) {
+            list.addView(simpleRow("👥  Shared with me", () -> {
+                ids.add(SHARED);
+                names.add("Shared with me");
                 load();
             }));
         }
+        if (err != null) {
+            TextView t = Ui.text(this, err, 14, Ui.RED, false);
+            t.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), 0, 0);
+            list.addView(t);
+            return;
+        }
+        if (kids.isEmpty()) {
+            String msg = SEARCH.equals(folder) ? "No folder with that name."
+                    : SHARED.equals(folder) ? "Nothing is shared with this account."
+                    : "No folders inside. Select this folder, or make a new one.";
+            TextView t = Ui.text(this, msg, 14, Ui.SUB, false);
+            t.setPadding(Ui.dp(this, 6), Ui.dp(this, 12), 0, 0);
+            list.addView(t);
+        }
+        for (Drive.Item it : kids) list.addView(folderRow(it));
     }
 
-    private LinearLayout row(String text, Runnable onTap) {
+    /** "📁 Name ›" (tap to open) with a Select button on the right. */
+    private View folderRow(Drive.Item it) {
+        LinearLayout r = Ui.card(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        ((LinearLayout.LayoutParams) r.getLayoutParams()).bottomMargin = Ui.dp(this, 6);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(Ui.text(this, "📁  " + it.name, 15, Ui.TEXT, false));
+        texts.addView(Ui.text(this, "Open ›", 12, Ui.SUB, false));
+        texts.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        texts.setOnClickListener(v -> {
+            ids.add(it.id);
+            names.add(it.name);
+            load();
+        });
+        r.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Button sel = Ui.button(this, "Select", true);
+        sel.setOnClickListener(v -> {
+            String guess = isVirtual(current()) ? it.name : TextUtils.join("/", names) + "/" + it.name;
+            select(it.id, guess);
+        });
+        r.addView(sel, new LinearLayout.LayoutParams(-2, -2));
+        return r;
+    }
+
+    private View simpleRow(String text, Runnable onTap) {
         LinearLayout r = Ui.card(this);
         r.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
         ((LinearLayout.LayoutParams) r.getLayoutParams()).bottomMargin = Ui.dp(this, 6);
         r.addView(Ui.text(this, text, 15, Ui.TEXT, false));
         r.setOnClickListener(v -> onTap.run());
         return r;
+    }
+
+    /** Looks up the folder's full path on Drive, then returns it to the folder settings. */
+    @SuppressWarnings("deprecation")
+    private void select(String id, String fallbackPath) {
+        if (isVirtual(id)) return;
+        ProgressDialog wait = ProgressDialog.show(this, null, "Selecting…", true, false);
+        new Thread(() -> {
+            String path;
+            try {
+                path = "root".equals(id) ? "My Drive" : new Drive(this).pathOf(id);
+            } catch (Exception e) {
+                path = fallbackPath;
+            }
+            final String p = path;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                setResult(RESULT_OK, new Intent().putExtra("id", id).putExtra("path", p));
+                finish();
+            });
+        }).start();
     }
 
     private void newFolder() {
@@ -124,7 +255,7 @@ public class DriveFolderActivity extends Activity {
                 .setPositiveButton("Create", (d, w) -> {
                     String n = e.getText().toString().trim();
                     if (n.isEmpty()) return;
-                    final String parent = ids.get(ids.size() - 1);
+                    final String parent = current();
                     new Thread(() -> {
                         try {
                             String id = new Drive(this).createFolder(n, parent);

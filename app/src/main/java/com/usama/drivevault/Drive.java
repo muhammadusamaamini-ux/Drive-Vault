@@ -146,10 +146,25 @@ final class Drive {
     List<Item> children(String folderId, boolean foldersOnly) throws IOException, Auth.NeedSignIn {
         String q = quote(folderId) + " in parents and trashed = false";
         if (foldersOnly) q += " and mimeType = '" + FOLDER + "'";
+        return query(q, "folder,name_natural");
+    }
+
+    /** Folders anywhere in Drive whose name contains the text. */
+    List<Item> searchFolders(String text) throws IOException, Auth.NeedSignIn {
+        return query("name contains " + quote(text) + " and mimeType = '" + FOLDER + "' and trashed = false",
+                "name_natural");
+    }
+
+    /** Folders other people shared with this account. */
+    List<Item> sharedFolders() throws IOException, Auth.NeedSignIn {
+        return query("sharedWithMe and mimeType = '" + FOLDER + "' and trashed = false", "name_natural");
+    }
+
+    private List<Item> query(String q, String orderBy) throws IOException, Auth.NeedSignIn {
         List<Item> out = new ArrayList<>();
         String page = null;
         do {
-            String url = API + "?q=" + enc(q) + "&pageSize=1000&orderBy=folder,name_natural"
+            String url = API + "?q=" + enc(q) + "&pageSize=1000&orderBy=" + enc(orderBy)
                     + "&fields=" + enc("nextPageToken,files(" + FIELDS + ")")
                     + (page == null ? "" : "&pageToken=" + enc(page));
             JSONObject j = json("GET", url, null);
@@ -164,6 +179,25 @@ final class Drive {
             if (page != null && page.isEmpty()) page = null;
         } while (page != null);
         return out;
+    }
+
+    /** Full path of a folder, e.g. "My Drive/Backups/Photos". */
+    String pathOf(String id) throws IOException, Auth.NeedSignIn {
+        String rootId = json("GET", API + "/root?fields=id", null).optString("id", "");
+        java.util.LinkedList<String> parts = new java.util.LinkedList<>();
+        String cur = id;
+        for (int depth = 0; depth < 30 && cur != null; depth++) {
+            if (cur.equals(rootId)) {
+                parts.addFirst("My Drive");
+                return android.text.TextUtils.join("/", parts);
+            }
+            JSONObject j = json("GET", API + "/" + enc(cur) + "?fields=" + enc("name,parents"), null);
+            parts.addFirst(j.optString("name", "?"));
+            JSONArray parents = j.optJSONArray("parents");
+            cur = parents == null || parents.length() == 0 ? null : parents.optString(0, null);
+        }
+        parts.addFirst("Shared with me");   // its top folder belongs to someone else
+        return android.text.TextUtils.join("/", parts);
     }
 
     String createFolder(String name, String parentId) throws IOException, Auth.NeedSignIn {
